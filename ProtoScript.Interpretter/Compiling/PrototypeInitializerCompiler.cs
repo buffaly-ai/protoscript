@@ -49,7 +49,7 @@ namespace ProtoScript.Interpretter.Compiling
 
 				TotalInitializerCount++;
 
-				if (null != fieldTypeInfo && op.Right is StringLiteral litString)
+				if (compiler.CandidateArena == null && null != fieldTypeInfo && op.Right is StringLiteral litString)
 				{
 					//Optimization
 					infoThis.Prototype.Properties[fieldTypeInfo.Prototype.PrototypeID] = StringWrapper.ToPrototype(StringUtil.Between(litString.Value, "\"", "\""));

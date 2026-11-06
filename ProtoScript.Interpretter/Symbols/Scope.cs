@@ -112,7 +112,7 @@ namespace ProtoScript.Interpretter.Symbols
 			return scope;
 		}
 
-		public object ? GetSymbol(string strSymbol)
+		public virtual object ? GetSymbol(string strSymbol)
 		{
 			return m_mapSymbols.TryGetValue(strSymbol, out object obj) ? obj : null;
 		}
@@ -174,7 +174,7 @@ namespace ProtoScript.Interpretter.Symbols
 		}
 
 
-		public IEnumerator<KeyValuePair<string, object>> GetEnumerator()
+		public virtual IEnumerator<KeyValuePair<string, object>> GetEnumerator()
 		{
 			foreach (var pair in this.m_mapSymbols)
 			{

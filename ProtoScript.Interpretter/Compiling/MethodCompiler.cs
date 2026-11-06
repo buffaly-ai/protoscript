@@ -404,7 +404,7 @@ namespace ProtoScript.Interpretter.Compiling
 			}
 			foreach (int protoTypeOf in prototype.GetTypeOfs())
 			{
-				var tuple = ResolveMethod2(Prototypes.GetPrototype(protoTypeOf), strSubObj, symbols);
+				var tuple = ResolveMethod2(symbols.CandidateArena?.Resolve(protoTypeOf) ?? Prototypes.GetPrototype(protoTypeOf), strSubObj, symbols);
 
 				if (null != tuple)
 				{

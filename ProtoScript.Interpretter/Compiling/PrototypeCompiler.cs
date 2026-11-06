@@ -47,6 +47,11 @@ namespace ProtoScript.Interpretter.Compiling
 
 		static public PrototypeDeclaration ? DeclarePrototype(PrototypeDefinition protoDef, Compiler compiler)
 		{
+
+            if (compiler.CandidateArena != null)
+
+                return compiler.CandidateArena.DeclareDefinition(protoDef, compiler);
+
 			Prototype ? prototype = null;
 
 			if (compiler.Symbols.GetGlobalScope().TryGetSymbol(protoDef.PrototypeName.TypeName, out Object obj))
@@ -152,7 +157,8 @@ timingResolve?.Dispose();
 					return;
 				}
 
-				prototype.InsertTypeOf(protoTypeOf);
+				if (compiler.CandidateArena == null) prototype.InsertTypeOf(protoTypeOf);
+                else compiler.CandidateArena.AddParent(prototype, protoTypeOf);
 
 				//N20220602-02
 				if (null == info.PrimaryParent)
@@ -614,7 +620,9 @@ timingResolve?.Dispose();
 
 						//For interpreter 
 						FieldTypeInfo infoField = new FieldTypeInfo();
-						infoField.Prototype = SimpleInterpretter.NewPrototypeField(info.Prototype, fieldDefinition.FieldName, prototypeTypeInfo.Prototype);
+						infoField.Prototype = compiler.CandidateArena == null
+                            ? SimpleInterpretter.NewPrototypeField(info.Prototype, fieldDefinition.FieldName, prototypeTypeInfo.Prototype)
+                            : compiler.CandidateArena.Field(info.Prototype.PrototypeName, fieldDefinition.FieldName);
 						infoField.Index = compiler.Symbols.GlobalStack.Add(infoField);
 						if (RequireFieldInitializers && null == fieldDefinition.Initializer)
 						{
@@ -654,11 +662,15 @@ timingResolve?.Dispose();
 
 						//For interpreter 
 						FieldTypeInfo infoField = new FieldTypeInfo();
-						Prototype protoField = TemporaryPrototypes.GetOrCreateTemporaryPrototype(infoType.Type.FullName);
+						Prototype protoField = compiler.CandidateArena == null
+                            ? TemporaryPrototypes.GetOrCreateTemporaryPrototype(infoType.Type.FullName)
+                            : compiler.CandidateArena.Declare(infoType.Type.FullName, null);
 						
 						//We use this for resolution of the property. We could use scope instead but it's
 						//more complex with the multiple inheritence
-						infoField.Prototype = SimpleInterpretter.NewPrototypeField(info.Prototype, fieldDefinition.FieldName, protoField);
+						infoField.Prototype = compiler.CandidateArena == null
+                            ? SimpleInterpretter.NewPrototypeField(info.Prototype, fieldDefinition.FieldName, protoField)
+                            : compiler.CandidateArena.Field(info.Prototype.PrototypeName, fieldDefinition.FieldName);
 						infoField.Index = compiler.Symbols.GlobalStack.Add(infoField);
 						infoField.Initializer = fieldDefinition.Initializer == null ? null : compiler.Compile(fieldDefinition.Initializer);
 						infoField.FieldInfo = infoType;
@@ -745,7 +757,8 @@ timingResolve?.Dispose();
 						continue;
 					}
 					// Lexical ownership is known here; generic value insertion must not infer nesting.
-					declaration.TypeInfo.Prototype.InsertNestedParent(prototype.PrototypeID);
+					if (compiler.CandidateArena == null) declaration.TypeInfo.Prototype.InsertNestedParent(prototype.PrototypeID);
+                    else compiler.CandidateArena.AddNestedParent(declaration.TypeInfo.Prototype, prototype.PrototypeID);
 					info.Scope.InsertSymbol(strOriginalName, declaration.TypeInfo);
 				}
 

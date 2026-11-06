@@ -490,7 +490,32 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 		}
 
 
+        internal CandidateCompilationArena? CandidateArena { get; set; }
+
+
+
+        public bool ValidateDefinitionWithoutPublication(PrototypeDefinition definition)
+            => ValidateDefinitionWithoutPublication(definition, out _);
+
+        public bool ValidateDefinitionWithoutPublication(PrototypeDefinition definition, out List<CompilerDiagnostic> diagnostics)
+        {
+            ArgumentNullException.ThrowIfNull(definition);
+            var arena = new CandidateCompilationArena(Symbols);
+            var validation = new Compiler {
+                Symbols = arena.Symbols, CandidateArena = arena, References = References,
+                AllowParallelism = false, Source = Source, ProjectCompilationMode = CompilationMode.Strict,
+                TimingProfile = null
+            };
+            diagnostics = validation.Diagnostics;
+            // Clone methods share AST nodes. Parse a server-generated independent candidate instead.
+            string generated = ProtoScript.Parsers.SimpleGenerator.Generate(definition);
+            PrototypeDefinition independent = ProtoScript.Parsers.PrototypeDefinitions.Parse(generated);
+            validation.Compile(independent);
+            return diagnostics.Count == 0;
+        }
+
 		public List<Compiled.Statement> Compile(PrototypeDefinition prototypeDefinition)
+
 		{
 			Compiler compiler = this;
 			List<Compiled.Statement> lstStatements = new List<Compiled.Statement>();
@@ -1657,7 +1682,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			//Check the typeofs (especially for external, which won't have temporary prototype)
 			foreach (int protoTypeOf in prototypeTypeInfo.Prototype.GetAllParents())
 			{
-				PrototypeTypeInfo parentTypeInfo = Symbols.GetGlobalScope().GetSymbol(Prototypes.GetPrototypeName(protoTypeOf)) as PrototypeTypeInfo;
+				PrototypeTypeInfo parentTypeInfo = Symbols.GetGlobalScope().GetSymbol((CandidateArena?.Resolve(protoTypeOf) ?? Prototypes.GetPrototype(protoTypeOf)).PrototypeName) as PrototypeTypeInfo;
 
 				//Types created via CSharp don't have Scopes (for now, you may want to fix that later)
 				if (null != parentTypeInfo)
@@ -1679,6 +1704,10 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 					}
 				}
 			}
+
+            if (CandidateArena?.IsCandidate(prototypeTypeInfo.Prototype) == true)
+
+                return null;
 
 			var tuple = SimpleInterpretter.ResolveProperty(prototypeTypeInfo.Prototype, strPropertyName);
 			if (null != tuple)
@@ -2751,7 +2780,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 				//N20250511-01 - Testing converting string literals to Prototypes at compilation. This can be avoided using the AtPrefixed literal 
 				string strValue = JsonUtil.FromSafeString(StringUtil.Between(literal.Value, "\"", "\""));
-				return new Compiled.Literal() { Value = StringWrapper.ToPrototype(strValue), InferredType = new TypeInfo(typeof(StringWrapper)) };
+				return new Compiled.Literal() { Value = CandidateArena == null ? StringWrapper.ToPrototype(strValue) : strValue, InferredType = new TypeInfo(typeof(StringWrapper)) };
 
 				//return new Compiled.Literal() { Value = JsonUtil.FromSafeString(StringUtil.Between(literal.Value, "\"", "\"")), InferredType = new TypeInfo(typeof(string)) };
 			}

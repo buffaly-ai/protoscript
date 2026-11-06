@@ -60,3 +60,13 @@
 - Implementation commit ad5286e2baca3a0f073bb92dd6e7e3e4de0d7d09 delivered through canonical Build 1189, package construction and validation succeeded separately. Staging wrapper applied that exact validated Build ID; health returned HTTP 200 and HOST_START_SUCCEEDED.
 - Installed-only regression harness passed 14/14 independently for worker and web layouts (same nine include/five snapshot scenarios, not 28 distinct tests). All four previously failing duplicate-read proofs now pass; ordering, cycles, strict/best-effort errors, precompiled identity and subsequent-operation freshness remain checked. Installed compiler SHA256 C5A27FE4E326D0033B11D2D2357C1C80A7A4A91043FA9CB7B894101E5FDF556A matches exact immutable package in both layouts.
 - First service-owned apply failed before copying because its SQL identity lacked sysadmin; verified existing Administrator identity and reran the same canonical wrapper without grants or rebuild. No Matt-local DLL changes or process restart, global logger changes, shadow-mode changes or whole-machine speedup claim. Evidence is in System Latency 10-6 artifacts/include-snapshot-fixes/staging1189-results and acceptance report.
+
+## 2026-11-06 - Proposed critic v4 change
+
+- Affected entry points: ValidateDefinitionWithoutPublication, Compile literal and prototype resolution.
+- Change and reason: Compile an independent candidate AST against local symbol views with local diagnostics. Arena-only literal/parent resolution avoids live registration; generic compiler behavior stays unchanged.
+- Validation: design-only proposal; artifact-graph compile and focused runner receipts are linked in v4 validation-summary.json. No deployed/product acceptance execution is claimed; G01-G10 integration parameters remain implementation acceptance.
+
+## 2026-11-06 — Applied implementation validation
+- Implemented the file-specific change described above in owning source under the approved v4 task; proposal-only status is superseded for this implementation, not installed delivery.
+- Compiler suite249pass/5existing failures/1skip vs baseline247pass/6fail/1skip. New actual arena test passes. Existing failures concern shared assembly/runtime dependencies; no new failing names. Staging/worker integration remains an explicit delivery gate.

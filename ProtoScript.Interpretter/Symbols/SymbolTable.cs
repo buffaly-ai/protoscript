@@ -1,4 +1,4 @@
-﻿using Ontology;
+using Ontology;
 using BasicUtilities;
 using BasicUtilities.Collections;
 using ProtoScript.Interpretter.RuntimeInfo;
@@ -87,6 +87,32 @@ namespace ProtoScript.Interpretter.Symbols
 
 			return null;
 		}
+        internal CandidateCompilationArena? CandidateArena { get; set; }
+
+        internal SymbolTable CreateCandidateView(Func<Scope, Scope> borrow)
+
+        {
+
+            lock (m_syncRoot)
+
+            {
+
+                var view = new SymbolTable();
+
+                foreach (Scope scope in m_stackActivationRecords) view.m_stackActivationRecords.Add(borrow(scope));
+
+                foreach (Scope scope in m_stackActiveScopes) view.m_stackActiveScopes.Add(borrow(scope));
+
+                view.m_pActiveScope = m_pActiveScope == null ? null : borrow(m_pActiveScope);
+
+                return view;
+
+            }
+
+        }
+
+
+
 		public SymbolTable()
 		{
 
@@ -406,7 +432,7 @@ namespace ProtoScript.Interpretter.Symbols
 			lock (m_syncRoot)
 			{
 				PrototypeTypeInfo nonGeneric = (PrototypeTypeInfo)genericType.Clone();
-				nonGeneric.Scope = genericType.Scope.Clone(); //doesn't happen automatically 
+				nonGeneric.Scope = CandidateArena == null ? genericType.Scope.Clone() : CandidateArena.GenericScope(genericType.Scope);
 				nonGeneric.Scope.Symbols["that"] = nonGeneric;
 				nonGeneric.Scope.Parent = genericType.Scope;
 				nonGeneric.Generic = genericType;
@@ -427,10 +453,11 @@ namespace ProtoScript.Interpretter.Symbols
 
 
 				string strName = typeOf.GetNonGenericName();
-				nonGeneric.Prototype = SimpleInterpretter.NewPrototype(strName);
+				nonGeneric.Prototype = CandidateArena == null ? SimpleInterpretter.NewPrototype(strName) : CandidateArena.Declare(strName, null);
 
 				//A bound generic type should have the base generic as a parent, e.g. BoundCharacter<C> : BoundCharacter
-				TypeOfs.Insert(nonGeneric.Prototype, genericType.Prototype.PrototypeID);
+				if (CandidateArena == null) TypeOfs.Insert(nonGeneric.Prototype, genericType.Prototype.PrototypeID);
+                else CandidateArena.AddParent(nonGeneric.Prototype, genericType.Prototype);
 
 				nonGeneric.Index = this.GlobalStack.Add(nonGeneric);
 				this.GetGlobalScope().InsertSymbol(strName, nonGeneric);
