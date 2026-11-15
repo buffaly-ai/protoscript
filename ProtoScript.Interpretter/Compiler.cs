@@ -42,6 +42,46 @@ namespace ProtoScript.Interpretter
 
 		public SymbolTable Symbols = new SymbolTable();
 		public Map<string, object> References = new Map<string, object>();
+		// Bound once by the host before compilation; null preserves Root behavior.
+		public ICompilerSourceEnvironment? SourceEnvironment { get; init; }
+		public CompilerNativeEnvironment? NativeEnvironment { get; init; }
+		private HashSet<string> _sharedPrototypeNames = new(StringComparer.Ordinal);
+		public CompiledDeclarationRegistry DeclarationSources { get; } = new();
+
+		internal void RegisterDeclarationSource(PrototypeDefinition definition, Prototype prototype)
+		{
+			if (SourceEnvironment == null || CandidateArena != null) return;
+			string path = SourceEnvironment.GetDefinitionSource(definition);
+			DeclarationSources.Register(prototype, prototype.PrototypeName, path, SourceEnvironment.IsEnvironmentSource(path));
+		}
+
+		internal void ValidateDefinitionOwnership(PrototypeDefinition definition)
+		{
+			if (SourceEnvironment == null) return;
+			string path = SourceEnvironment.GetDefinitionSource(definition);
+			string name = definition.PrototypeName.TypeName;
+			if (SourceEnvironment.IsEnvironmentSource(path)) return;
+			if (definition.IsExternal) throw new InvalidOperationException("Private source cannot declare extern prototypes.");
+			if (_sharedPrototypeNames.Any(shared => name == shared || name.StartsWith(shared + ".", StringComparison.Ordinal)))
+				throw new InvalidOperationException("Private source cannot redeclare or nest inside a shared prototype: " + name);
+		}
+
+		private void ReserveSharedDeclarations(IEnumerable<PrototypeDefinition> definitions, string? parentName = null)
+		{
+			foreach (var definition in definitions)
+			{
+				string name = parentName == null ? definition.PrototypeName.TypeName : parentName + "." + definition.PrototypeName.TypeName;
+				_sharedPrototypeNames.Add(name);
+				ReserveSharedDeclarations(definition.PrototypeDefinitions, name);
+			}
+		}
+
+		// Private source cannot extend native bindings, even through direct compile entry points.
+		private void RequireEnvironmentSource(string? sourcePath, string operation)
+		{
+			if (SourceEnvironment != null && (string.IsNullOrWhiteSpace(sourcePath) || !SourceEnvironment.IsEnvironmentSource(sourcePath)))
+				throw new InvalidOperationException("Private source cannot declare " + operation + ".");
+		}
 
 		public List<CompilerDiagnostic> Diagnostics = new List<CompilerDiagnostic>();
 		public List<string> DisabledFiles = new List<string>();
@@ -139,6 +179,10 @@ namespace ProtoScript.Interpretter
 		}
 		public void Initialize()
 		{
+			if ((SourceEnvironment == null) != (NativeEnvironment == null))
+				throw new InvalidOperationException("A closed compiler requires both source and native environments.");
+			if (SourceEnvironment != null && ProjectCompilationMode != CompilationMode.Strict)
+				throw new InvalidOperationException("A closed compiler requires strict compilation.");
 			this.Symbols.EnterGlobalScope();
 
 			//Base types
@@ -146,6 +190,11 @@ namespace ProtoScript.Interpretter
 			this.Symbols.InsertSymbol("string", new TypeInfo(typeof(string)));
 			this.Symbols.InsertSymbol("int", new TypeInfo(typeof(int)));
 			this.Symbols.InsertSymbol("double", new TypeInfo(typeof(double)));
+
+			// User native imports come from its environment-owned source graph, not this Root bootstrap.
+			if (SourceEnvironment != null)
+				return;
+
 			this.Symbols.InsertSymbol("StringRef", new TypeInfo(typeof(StringReference)));
 			this.Symbols.InsertSymbol("stringref", new TypeInfo(typeof(StringReference)));
 			this.Symbols.InsertSymbol("Function", new TypeInfo(typeof(FunctionRuntimeInfo)));
@@ -172,10 +221,11 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 		public List<Compiled.Statement> CompileProject(string strProjectFile)
 		{
+			using var sourceRead = SourceEnvironment?.AcquireReadScope();
 			using var projectTiming = TimingProfile?.Measure("Project", "CompileProject", strProjectFile);
 			Compiler compiler = this;
 
-			File file = ProtoScript.Parsers.Files.Parse(strProjectFile);
+			File file = SourceEnvironment?.Parse(strProjectFile) ?? ProtoScript.Parsers.Files.Parse(strProjectFile);
 			bool bIgnoreIncludeErrors = ProjectCompilationMode == CompilationMode.BestEffort;
 			ConcurrentDictionary<string, string> includeParseFailures = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -194,7 +244,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 					includeParseFailures.TryAdd(path, explanation);
 				},
-				RegisterLazyInclude);
+				RegisterLazyInclude, SourceEnvironment);
 			lstFiles.Remove(file);
 			lstFiles.Insert(0, file);
 
@@ -224,7 +274,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 		//>Compile a single file
 		public List<Compiled.Statement> CompileSingleFile(string strFilePath)
 		{
-			File file = ProtoScript.Parsers.Files.Parse(strFilePath);
+			using var sourceRead = SourceEnvironment?.AcquireReadScope();
+			File file = SourceEnvironment?.Parse(strFilePath) ?? ProtoScript.Parsers.Files.Parse(strFilePath);
 			bool bIgnoreIncludeErrors = ProjectCompilationMode == CompilationMode.BestEffort;
 			ConcurrentDictionary<string, string> includeParseFailures = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -241,7 +292,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 					includeParseFailures.TryAdd(path, explanation);
 				},
-				RegisterLazyInclude));
+				RegisterLazyInclude, SourceEnvironment));
 
 			if (bIgnoreIncludeErrors)
 			{
@@ -265,15 +316,24 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 		public List<Compiled.Statement> CompileAndAppendModule(string strFilePath)
 		{
+			using var sourceRead = SourceEnvironment?.AcquireReadScope();
+			// Validate before publishing Files, lazy includes, symbols or declaration provenance.
+			// The encompassing source lease keeps this second parse on the same disk generation.
+			if (SourceEnvironment != null && !SourceEnvironment.IsEnvironmentSource(strFilePath))
+			{
+				string source = System.IO.File.ReadAllText(SourceEnvironment.Parse(strFilePath).Info.FullName);
+				if (!ValidatePrivateFileWithoutPublication(strFilePath, source, out var errors))
+					throw new InvalidOperationException("Private module validation failed: " + string.Join("; ", errors.Select(error => error.Diagnostic?.Message)));
+			}
 			using var moduleTiming = TimingProfile?.Measure("LazyModule", "CompileAndAppendModule", strFilePath);
-			File moduleFile = ProtoScript.Parsers.Files.Parse(strFilePath);
+			File moduleFile = SourceEnvironment?.Parse(strFilePath) ?? ProtoScript.Parsers.Files.Parse(strFilePath);
 			List<File> moduleFiles = new List<File> { moduleFile };
 			moduleFiles.AddRange(GetAllIncludedFiles(
 				moduleFile,
 				AllowParallelism,
 				false,
 				null,
-				RegisterLazyInclude));
+				RegisterLazyInclude, SourceEnvironment));
 
 			List<File> newFiles = moduleFiles
 				.Where(candidate => !Files.Any(existing => StringUtil.EqualNoCase(existing.Info?.FullName ?? string.Empty, candidate.Info?.FullName ?? string.Empty)))
@@ -287,6 +347,17 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 		protected List<Compiled.Statement> CompileFileList(List<File> lstFiles, bool appendFiles = false)
 		{
+			// Fail before publishing files or declarations, including in best-effort mode.
+			foreach (File file in lstFiles)
+				SourceEnvironment?.ValidateCompilationUnit(file);
+			if (SourceEnvironment != null)
+				foreach (File file in lstFiles)
+					if (SourceEnvironment.IsEnvironmentSource(file.Info.FullName))
+					{
+						ReserveSharedDeclarations(file.PrototypeDefinitions);
+						foreach (NamespaceDefinition ns in file.Namespaces)
+							ReserveSharedDeclarations(ns.PrototypeDefinitions, ns.GetFullName());
+					}
 			Logs.DebugLog.CreateTimer("CompileProject.CompileFileList");
 
 			Compiler compiler = this;
@@ -494,22 +565,77 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 
 
+		// Validate a complete private file without publishing symbols or executing annotations.
+		public bool ValidatePrivateFileWithoutPublication(string path, string source, out List<CompilerDiagnostic> diagnostics)
+			=> ValidatePrivateFilesWithoutPublication(new Dictionary<string, string> { [path] = source }, out diagnostics);
+
+		// Validate an entire source publication against one candidate symbol arena.
+		public bool ValidatePrivateFilesWithoutPublication(IReadOnlyDictionary<string, string> sources, out List<CompilerDiagnostic> diagnostics)
+		{
+			if (SourceEnvironment == null || NativeEnvironment == null)
+				throw new InvalidOperationException("Private file validation requires a composed environment.");
+			using var sourceRead = SourceEnvironment.AcquireReadScope();
+			var candidates = new Dictionary<string, File>(StringComparer.OrdinalIgnoreCase);
+			foreach (var source in sources)
+			{
+				File candidate = SourceEnvironment.ParseCandidate(source.Key, source.Value);
+				if (!candidates.TryAdd(candidate.Info.FullName, candidate))
+					throw new ArgumentException("Duplicate candidate source path.");
+			}
+			// Candidate validation includes the submitted file and every include, including lazy
+			// modules. Seed the path set with the overlay so cycles never reread its old disk text.
+			var closure = new List<File>();
+			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			void Visit(File file)
+			{
+				if (!seen.Add(file.Info.FullName)) return;
+				closure.Add(file);
+				foreach (IncludeStatement include in file.Includes)
+				{
+					IEnumerable<string> targets = include.FileName.Contains("*")
+						? SourceEnvironment.EnumerateIncludes(file.Info.FullName, include.FileName, include.Recursive)
+						: new[] { SourceEnvironment.ResolveInclude(file.Info.FullName, include.FileName) };
+					foreach (string target in targets)
+						if (!seen.Contains(target)) Visit(candidates.TryGetValue(target, out File? overlay) ? overlay : SourceEnvironment.Parse(target));
+				}
+			}
+			foreach (File candidate in candidates.Values) Visit(candidate);
+			var existingPaths = new HashSet<string>(Files.Select(file => file.Info.FullName), StringComparer.OrdinalIgnoreCase);
+			// Revalidate private includes even when their paths were previously loaded: their
+			// disk contents may have changed. Already-loaded immutable shared declarations stay borrowed.
+			List<File> changed = closure.Where(file => !SourceEnvironment.IsEnvironmentSource(file.Info.FullName) || !existingPaths.Contains(file.Info.FullName)).ToList();
+			var arena = new CandidateCompilationArena(Symbols);
+			var validation = new Compiler {
+				Symbols = arena.Symbols, CandidateArena = arena, References = References,
+				AllowParallelism = false, Source = Source, ProjectCompilationMode = CompilationMode.Strict,
+				TimingProfile = null, SourceEnvironment = SourceEnvironment, NativeEnvironment = NativeEnvironment,
+				_sharedPrototypeNames = new HashSet<string>(_sharedPrototypeNames, StringComparer.Ordinal)
+			};
+			diagnostics = validation.Diagnostics;
+			validation.CompileFileList(changed);
+			return diagnostics.Count == 0;
+		}
+
         public bool ValidateDefinitionWithoutPublication(PrototypeDefinition definition)
             => ValidateDefinitionWithoutPublication(definition, out _);
 
         public bool ValidateDefinitionWithoutPublication(PrototypeDefinition definition, out List<CompilerDiagnostic> diagnostics)
         {
             ArgumentNullException.ThrowIfNull(definition);
+            ValidateDefinitionOwnership(definition);
             var arena = new CandidateCompilationArena(Symbols);
             var validation = new Compiler {
                 Symbols = arena.Symbols, CandidateArena = arena, References = References,
                 AllowParallelism = false, Source = Source, ProjectCompilationMode = CompilationMode.Strict,
-                TimingProfile = null
+                TimingProfile = null, SourceEnvironment = SourceEnvironment, NativeEnvironment = NativeEnvironment,
+                _sharedPrototypeNames = new HashSet<string>(_sharedPrototypeNames, StringComparer.Ordinal)
             };
             diagnostics = validation.Diagnostics;
             // Clone methods share AST nodes. Parse a server-generated independent candidate instead.
             string generated = ProtoScript.Parsers.SimpleGenerator.Generate(definition);
-            PrototypeDefinition independent = ProtoScript.Parsers.PrototypeDefinitions.Parse(generated);
+            PrototypeDefinition independent = SourceEnvironment == null
+                ? ProtoScript.Parsers.PrototypeDefinitions.Parse(generated)
+                : SourceEnvironment.ParseCandidate(SourceEnvironment.GetDefinitionSource(definition), generated).PrototypeDefinitions.Single();
             validation.Compile(independent);
             return diagnostics.Count == 0;
         }
@@ -517,6 +643,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 		public List<Compiled.Statement> Compile(PrototypeDefinition prototypeDefinition)
 
 		{
+			ValidateDefinitionOwnership(prototypeDefinition);
 			Compiler compiler = this;
 			List<Compiled.Statement> lstStatements = new List<Compiled.Statement>();
 
@@ -537,17 +664,27 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			bool bIgnoreErrors = false,
 			Action<string, Exception>? includeParseFailureHandler = null,
 			Action<File, IncludeStatement, string>? lazyIncludeHandler = null)
+			=> GetAllIncludedFiles(file, bAllowParallelism, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler, null);
+
+		static public List<File> GetAllIncludedFiles(
+			File file,
+			bool bAllowParallelism,
+			bool bIgnoreErrors,
+			Action<string, Exception>? includeParseFailureHandler,
+			Action<File, IncludeStatement, string>? lazyIncludeHandler,
+			ICompilerSourceEnvironment? sourceEnvironment)
 		{
+			sourceEnvironment?.ValidateCompilationUnit(file);
 			List<File> lstFiles = new List<File>();
 
 			//Note: testing shows parallelism has no effect on performance.
 			if (bAllowParallelism)
 			{
-				GetIncludedFilesRecursive(file, lstFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler);
+				GetIncludedFilesRecursive(file, lstFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler, sourceEnvironment);
 			}
 			else
 			{
-				GetIncludedFiles(file, lstFiles, new HashSet<string>(StringComparer.OrdinalIgnoreCase), bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler);
+				GetIncludedFiles(file, lstFiles, new HashSet<string>(StringComparer.OrdinalIgnoreCase), bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler, sourceEnvironment);
 			}
 
 			return lstFiles;
@@ -559,7 +696,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			List<File> lstFiles,
 			bool bIgnoreErrors,
 			Action<string, Exception>? includeParseFailureHandler,
-			Action<File, IncludeStatement, string>? lazyIncludeHandler)
+			Action<File, IncludeStatement, string>? lazyIncludeHandler,
+			ICompilerSourceEnvironment? sourceEnvironment)
 		{
 			//TODO: Doesn't currently work because the order of defining prototypes still matters.
 
@@ -589,16 +727,16 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 					{
 						if (inc.Lazy)
 						{
-							lazyIncludeHandler?.Invoke(fileCurrent, inc, BuildIncludePath(rootDir, inc.FileName));
+							lazyIncludeHandler?.Invoke(fileCurrent, inc, sourceEnvironment?.ResolveInclude(fileCurrent.Info.FullName, inc.FileName) ?? BuildIncludePath(rootDir, inc.FileName));
 							continue;
 						}
 
 						IEnumerable<string> paths =
-						inc.FileName.Contains('*')
-						? Directory.GetFiles(rootDir,
-						inc.FileName,
-						inc.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly)
-						: new[] { BuildIncludePath(rootDir, inc.FileName) };
+							inc.FileName.Contains('*')
+							? sourceEnvironment?.EnumerateIncludes(fileCurrent.Info.FullName, inc.FileName, inc.Recursive) ?? Directory.GetFiles(rootDir,
+							inc.FileName,
+							inc.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly)
+							: new[] { sourceEnvironment?.ResolveInclude(fileCurrent.Info.FullName, inc.FileName) ?? BuildIncludePath(rootDir, inc.FileName) };
 
 						foreach (string path in paths)
 						{
@@ -609,7 +747,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 								Logs.DebugLog.WriteEvent("**** WARNING **** File already included", fullPath);
 								continue;
 							}
-							File? sub = TryParse(path, bIgnoreErrors, inc, fileCurrent, includeParseFailureHandler);
+							File? sub = TryParse(path, bIgnoreErrors, inc, fileCurrent, includeParseFailureHandler, sourceEnvironment);
 							if (sub != null)
 							{
 								bag.Add(sub);
@@ -640,7 +778,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			HashSet<string> parsedFiles,
 			bool bIgnoreErrors,
 			Action<string, Exception>? includeParseFailureHandler,
-			Action<File, IncludeStatement, string>? lazyIncludeHandler)
+			Action<File, IncludeStatement, string>? lazyIncludeHandler,
+			ICompilerSourceEnvironment? sourceEnvironment)
 		{
 			string strRootDir = GetFileDirectory(file);
 
@@ -648,13 +787,13 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			{
 				if (include.Lazy)
 				{
-					lazyIncludeHandler?.Invoke(file, include, BuildIncludePath(strRootDir, include.FileName));
+					lazyIncludeHandler?.Invoke(file, include, sourceEnvironment?.ResolveInclude(file.Info.FullName, include.FileName) ?? BuildIncludePath(strRootDir, include.FileName));
 					continue;
 				}
 
 				if (include.FileName.Contains("*"))
 				{
-					foreach (string strFile in Directory.GetFiles(strRootDir, include.FileName, include.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
+					foreach (string strFile in sourceEnvironment?.EnumerateIncludes(file.Info.FullName, include.FileName, include.Recursive) ?? Directory.GetFiles(strRootDir, include.FileName, include.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
 					{
 						// Preserve duplicate diagnostics, but do not read or parse an already included file.
 						string fullPath = Path.GetFullPath(strFile);
@@ -663,12 +802,12 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 							Logs.DebugLog.WriteEvent("**** WARNING **** File already included", fullPath);
 							continue;
 						}
-						File? fileSub = TryParse(strFile, bIgnoreErrors, include, file, includeParseFailureHandler);
+						File? fileSub = TryParse(strFile, bIgnoreErrors, include, file, includeParseFailureHandler, sourceEnvironment);
 						if (fileSub != null)
 						{
 							parsedFiles.Add(fileSub.Info.FullName);
 							lstFiles.Add(fileSub);
-							GetIncludedFiles(fileSub, lstFiles, parsedFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler);
+							GetIncludedFiles(fileSub, lstFiles, parsedFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler, sourceEnvironment);
 						}
 						else if (bIgnoreErrors)
 						{
@@ -681,18 +820,18 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				}
 				else
 				{
-					string path = BuildIncludePath(strRootDir, include.FileName);
+					string path = sourceEnvironment?.ResolveInclude(file.Info.FullName, include.FileName) ?? BuildIncludePath(strRootDir, include.FileName);
 					if (parsedFiles.Contains(path))
 					{
 						Logs.DebugLog.WriteEvent("**** WARNING **** File already included", path);
 						continue;
 					}
-					File? fileSub = TryParse(path, bIgnoreErrors, include, file, includeParseFailureHandler);
+					File? fileSub = TryParse(path, bIgnoreErrors, include, file, includeParseFailureHandler, sourceEnvironment);
 					if (fileSub != null)
 					{
 						parsedFiles.Add(fileSub.Info.FullName);
 						lstFiles.Add(fileSub);
-						GetIncludedFiles(fileSub, lstFiles, parsedFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler);
+						GetIncludedFiles(fileSub, lstFiles, parsedFiles, bIgnoreErrors, includeParseFailureHandler, lazyIncludeHandler, sourceEnvironment);
 					}
 					else if (bIgnoreErrors)
 					{
@@ -748,8 +887,12 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			bool bIgnoreErrors,
 			IncludeStatement? includeStatement = null,
 			File? sourceFile = null,
-			Action<string, Exception>? includeParseFailureHandler = null)
+			Action<string, Exception>? includeParseFailureHandler = null,
+			ICompilerSourceEnvironment? sourceEnvironment = null)
 		{
+			// User failures bypass Root best-effort parsing and precompiled fallback.
+			if (sourceEnvironment != null)
+				return sourceEnvironment.Parse(strFile);
 			try
 			{
 				if (Parsers.Settings.AllowPrecompiled && System.IO.File.Exists(strFile + ".json"))
@@ -943,6 +1086,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				if (statement is not VariableDeclaration variableDeclaration || !variableDeclaration.IsExternal)
 					continue;
 
+				RequireEnvironmentSource(file.Info?.FullName, "extern");
 				TypeInfo typeInfo = ResolveTypeInfo(variableDeclaration.Type, variableDeclaration, variableDeclaration.Type);
 				if (null == typeInfo)
 					continue;
@@ -1165,7 +1309,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				return null;
 
 			Compiled.Expression receiver = new GetLocalStack { Index = infoThis.Index, InferredType = infoThis.Type, Info = info };
-			return GetDotNetMemberReference(info, identifier, receiver);
+			return GetDotNetMemberReference(info, identifier, receiver, NativeEnvironment);
 		}
 
 		public Compiled.ExpressionStatement Compile(ExpressionStatement statement)
@@ -1595,7 +1739,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				Compiled.Expression objCur = compiledLeft;
 				//Try as a .NET property 
 				{
-					Compiled.Expression? memberInfo = GetDotNetMemberReference(op.Info, strPropertyName, objCur);
+					Compiled.Expression? memberInfo = GetDotNetMemberReference(op.Info, strPropertyName, objCur, NativeEnvironment);
 					if (null != memberInfo)
 					{
 						if (memberInfo is DotNetFieldReference df)
@@ -1625,7 +1769,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			return null;
 		}
 
-		internal static Compiled.Expression? GetDotNetMemberReference(StatementParsingInfo info, string strPropertyName, Compiled.Expression objCur)
+		internal static Compiled.Expression? GetDotNetMemberReference(StatementParsingInfo info, string strPropertyName, Compiled.Expression objCur, CompilerNativeEnvironment? nativeEnvironment)
 		{
 			// Some symbols can carry an inferred type shell without a bound CLR type.
 			// Treat these as non-.NET members instead of crashing during lookup.
@@ -1635,6 +1779,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			System.Reflection.FieldInfo fieldInfo = objCur.InferredType.Type.GetField(strPropertyName);
 			if (null != fieldInfo)
 			{
+				nativeEnvironment?.RequireMember(fieldInfo);
 				return new DotNetFieldReference()
 				{
 					Field = fieldInfo,
@@ -1647,6 +1792,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			System.Reflection.PropertyInfo propertyInfo = objCur.InferredType.Type.GetProperty(strPropertyName);
 			if (null != propertyInfo)
 			{
+				nativeEnvironment?.RequireMember(propertyInfo);
 				return new DotNetPropertyReference()
 				{
 					Property = propertyInfo,
@@ -2186,6 +2332,9 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 		{
 			Compiled.Expression compiledLeft = Compile(exp.Left);
 			Compiled.Expression compiledRight = Compile(exp.Right);
+			if (NativeEnvironment != null && compiledLeft?.InferredType is not PrototypeTypeInfo &&
+				compiledLeft?.InferredType?.Type != typeof(Prototype))
+				throw new InvalidOperationException("Native indexers are not part of this environment.");
 
 			return new Compiled.IndexOperator
 			{
@@ -2392,6 +2541,10 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 					return null;
 				}
 
+				// Only explicitly composed language-wrapper constructors can be published in User mode.
+				NativeEnvironment?.RequireMember(constructor);
+				if (NativeEnvironment != null && expr.Initializers?.Count > 0)
+					throw new InvalidOperationException("Native object and collection initializers are not part of this environment.");
 				DotNetNewInstance newInstance = new DotNetNewInstance() { Constructor = constructor, Parameters = lstParams, InferredType = new TypeInfo(type) };
 
 				if (expr.Initializers != null)
@@ -2683,6 +2836,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 						System.Reflection.FieldInfo fieldInfo = objCur.InferredType.Type.GetField(strPropertyName);
 						if (null != fieldInfo)
 						{
+							NativeEnvironment?.RequireMember(fieldInfo);
 							objCur = new DotNetFieldReference()
 							{
 								Field = fieldInfo,
@@ -2697,6 +2851,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 						System.Reflection.PropertyInfo propertyInfo = objCur.InferredType.Type.GetProperty(strPropertyName);
 						if (null != propertyInfo)
 						{
+							NativeEnvironment?.RequireMember(propertyInfo);
 							objCur = new DotNetPropertyReference()
 							{
 								Property = propertyInfo,
@@ -3286,6 +3441,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 		public void Compile(ReferenceStatement statement)
 		{
+			RequireEnvironmentSource(statement.Info?.File, "reference");
 			Assembly? assembly = null;
 			string loadResolution = string.Empty;
 			if (statement.IsFileReference || LooksLikeAssemblyPath(statement.AssemblyName))
@@ -4053,6 +4209,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 
 		public void Compile(ImportStatement statement)
 		{
+			RequireEnvironmentSource(statement.Info?.File, "import");
 			System.Reflection.Assembly ? assembly;
 
 			if (!References.TryGetValue(statement.Reference, out object ? obj))
@@ -4077,6 +4234,7 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				return;
 			}
 
+			NativeEnvironment?.RequireImportedType(type);
 			DotNetTypeInfo info = new DotNetTypeInfo(type);
 			info.Index = Symbols.GlobalStack.Add(info);
 

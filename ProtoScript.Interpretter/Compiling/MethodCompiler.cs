@@ -172,6 +172,8 @@ namespace ProtoScript.Interpretter.Compiling
 				}
 				else
 				{
+					if (compiler.NativeEnvironment != null)
+						throw new InvalidOperationException("Native receivers require a declared binding type.");
 					receiverTypes.Add(obj.GetType());
 				}
 
@@ -188,6 +190,7 @@ namespace ProtoScript.Interpretter.Compiling
 
 				if (null != method)
 				{
+					compiler.NativeEnvironment?.RequireMember(method);
 
 
 

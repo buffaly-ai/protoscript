@@ -22,6 +22,7 @@ public sealed class CandidateCompilationArena
     }
     public Compiled.PrototypeDeclaration DeclareDefinition(PrototypeDefinition definition,Compiler compiler)
     {
+        compiler.ValidateDefinitionOwnership(definition);
         string name=definition.PrototypeName.TypeName;
         PrototypeTypeInfo? previous=Symbols.GetGlobalScope().GetSymbol(name) as PrototypeTypeInfo;
         object? occupied=Symbols.GetGlobalScope().GetSymbol(name);

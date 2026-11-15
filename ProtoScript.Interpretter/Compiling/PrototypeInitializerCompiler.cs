@@ -93,7 +93,7 @@ namespace ProtoScript.Interpretter.Compiling
 				}
 				else
 				{
-					lhs = Compiler.GetDotNetMemberReference(op.Info, strPropertyName, objCur);
+					lhs = Compiler.GetDotNetMemberReference(op.Info, strPropertyName, objCur, compiler.NativeEnvironment);
 
 					if (lhs == null)
 					{

@@ -15,6 +15,9 @@ namespace ProtoScript.Interpretter.Interpretting
 			}
 			catch (Exception ex)
 			{
+				// Quarantine is environment lifecycle failure, not a recoverable script exception.
+				interpretter.Compiler.SourceEnvironment?.RequireValidActivation();
+				if (ex is EnvironmentQuarantinedException) throw;
 				Exception exWorking = ex.InnerException ?? ex; 
 
 				foreach (var catchBlock in statement.CatchBlocks)
@@ -47,6 +50,8 @@ namespace ProtoScript.Interpretter.Interpretting
 			}
 			finally
 			{
+				// Do not run script finally effects after the environment has been invalidated.
+				interpretter.Compiler.SourceEnvironment?.RequireValidActivation();
 				//> evaluate the finally block if it exists
 				if (statement.FinallyBlock != null)
 				{

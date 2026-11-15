@@ -47,6 +47,7 @@ namespace ProtoScript.Interpretter.Compiling
 
 		static public PrototypeDeclaration ? DeclarePrototype(PrototypeDefinition protoDef, Compiler compiler)
 		{
+			compiler.ValidateDefinitionOwnership(protoDef);
 
             if (compiler.CandidateArena != null)
 
@@ -76,6 +77,7 @@ namespace ProtoScript.Interpretter.Compiling
 					return null;
 				}
 
+				compiler.RegisterDeclarationSource(protoDef, prototype);
 				return new PrototypeDeclaration() { PrototypeName = protoDef.PrototypeName.TypeName, TypeInfo = (obj as PrototypeTypeInfo), Info = protoDef.Info };
 			}
 
@@ -112,6 +114,7 @@ namespace ProtoScript.Interpretter.Compiling
 			if (protoDef.PrototypeDefinitions.Count > 0)
 				DeclareNestedPrototypes(protoDef, compiler);
 
+			compiler.RegisterDeclarationSource(protoDef, prototype);
 			return new PrototypeDeclaration() { PrototypeName = protoDef.PrototypeName.TypeName, TypeInfo = info, Info = protoDef.Info };
 		}
 	

@@ -559,6 +559,7 @@ namespace ProtoScript.Interpretter
 
 		virtual public bool Evaluate(Compiled.Statement statement)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			if (statement == null)
 				return false;
 
@@ -618,6 +619,10 @@ namespace ProtoScript.Interpretter
 					return TryInterpretter.Evaluate(statement as Compiled.ThrowStatement, this);
 
 				throw new NotImplementedException($"Unhandled compiled statement type: {statement.GetType().FullName}");
+			}
+			catch (EnvironmentQuarantinedException)
+			{
+				throw;
 			}
 			catch (NotImplementedException)
 			{
@@ -777,6 +782,7 @@ namespace ProtoScript.Interpretter
 
 		public bool Evaluate(Compiled.CodeBlock statements)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			Symbols.EnterScope(statements.Scope.Clone());
 
 			try
@@ -809,6 +815,7 @@ namespace ProtoScript.Interpretter
 
 		public object Evaluate(Compiled.Expression exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			if (exp is null)
 				throw new ArgumentNullException(nameof(exp), "Expression is null");
 
@@ -1338,6 +1345,7 @@ namespace ProtoScript.Interpretter
 
 		public object Evaluate(Compiled.IndexOperator exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			object left = Evaluate(exp.Left);
 			object right = Evaluate(exp.Right);
 
@@ -1565,6 +1573,7 @@ namespace ProtoScript.Interpretter
 
 				right = MakeAssignable(right, exp.Left.InferredType, exp.Info);
 
+				Compiler.SourceEnvironment?.RequireValidActivation();
 				ReflectionCache.GetSetter(dotNetFieldReference.Field)(obj, right);
 			}
 
@@ -1577,11 +1586,13 @@ namespace ProtoScript.Interpretter
 				else if (obj is PrototypeTypeInfo)
 					obj = (obj as PrototypeTypeInfo).Prototype;
 				right = MakeAssignable(right, exp.Left.InferredType, exp.Info);
+				Compiler.SourceEnvironment?.RequireValidActivation();
 				ReflectionCache.GetSetter(dotNetPropertyReference.Property)(obj, right);
 			}
 			else if (left is DotNetIndexSetterInfo dotNetIndexSetterInfo)
 			{
 				right = MakeAssignable(right, new TypeInfo(dotNetIndexSetterInfo.Indexer.PropertyType), exp.Info);
+				Compiler.SourceEnvironment?.RequireValidActivation();
 				dotNetIndexSetterInfo.Indexer.SetValue(
 					dotNetIndexSetterInfo.Target,
 					right,
@@ -2343,6 +2354,7 @@ namespace ProtoScript.Interpretter
 
 		public object Evaluate(DotNetFieldReference exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			object obj = Evaluate(exp.Object);
 			if (exp.IsNullConditional)
 			{
@@ -2354,12 +2366,14 @@ namespace ProtoScript.Interpretter
 			if (obj is ValueRuntimeInfo) obj = ((ValueRuntimeInfo)obj).Value;
 			else if (obj is PrototypeTypeInfo) obj = ((PrototypeTypeInfo)obj).Prototype;
 
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			var getter = ReflectionCache.GetGetter(exp.Field);   // cached delegate
 			return getter(obj);                                  // no reflection
 		}
 
 		public object Evaluate(DotNetPropertyReference exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			object obj = Evaluate(exp.Object);
 			if (exp.IsNullConditional)
 			{
@@ -2371,12 +2385,14 @@ namespace ProtoScript.Interpretter
 			if (obj is ValueRuntimeInfo) obj = ((ValueRuntimeInfo)obj).Value;
 			else if (obj is PrototypeTypeInfo) obj = ((PrototypeTypeInfo)obj).Prototype;
 
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			var getter = ReflectionCache.GetGetter(exp.Property); // cached delegate
 			return getter(obj);
 		}
 
 		virtual public object Evaluate(DotNetMethodEvaluation exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			int iParamCount = exp.Parameters.Count;
 			List<object> lstParameters = new List<object>(iParamCount);
 
@@ -2473,6 +2489,9 @@ namespace ProtoScript.Interpretter
 			try
 			{
 				System.Reflection.MethodInfo oMethod = exp.Method;
+				// Argument evaluation can fail module activation and be caught by private code.
+				// Recheck environment validity immediately before crossing the native boundary.
+				Compiler.SourceEnvironment?.RequireValidActivation();
 				var executor = ReflectionCache.GetExecutor(oMethod);
 
 				//Note: if this fails it may be because a .NET object was serialized to JSON 
@@ -2508,6 +2527,7 @@ namespace ProtoScript.Interpretter
 					oReturn = executor(obj, arrParametersForInvoke);
 				}
 
+				Compiler.SourceEnvironment?.RequireValidActivation();
 				return oReturn;
 			}
 			catch (System.Reflection.TargetInvocationException err)
@@ -2610,6 +2630,7 @@ namespace ProtoScript.Interpretter
 		}
 		public object Evaluate(DotNetNewInstance exp)
 		{
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			// pre-size to avoid List growth
 			List<object> lstParameters = new List<object>(exp.Parameters.Count);
 
@@ -2632,6 +2653,7 @@ namespace ProtoScript.Interpretter
 			}
 
 			// use cached delegate instead of ConstructorInfo.Invoke
+			Compiler.SourceEnvironment?.RequireValidActivation();
 			var activator = ReflectionCache.GetConstructor(exp.Constructor);   // Func<object?[],object?>
 			object oReturn = activator(lstParameters.ToArray());
 
