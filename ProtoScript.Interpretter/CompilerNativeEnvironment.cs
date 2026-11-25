@@ -26,7 +26,7 @@ public sealed class CompilerNativeEnvironment
 			if (member is MethodInfo method)
 			{
 				if (method.IsGenericMethod || method.ContainsGenericParameters ||
-					method.ReturnType == typeof(Ontology.Prototype) || !IsValueType(method.ReturnType) || method.GetParameters().Any(p => !IsValueType(p.ParameterType)))
+					method.ReturnType == typeof(Ontology.Prototype) || !IsValueType(method.ReturnType) || method.GetParameters().Any(p => !IsInputValueType(p.ParameterType)))
 					throw new ArgumentException("Native method exposes a non-value contract: " + member.Name);
 			}
 			else if (member is PropertyInfo property && property.PropertyType != typeof(Ontology.Prototype) && IsValueType(property.PropertyType) && property.SetMethod == null && property.GetIndexParameters().Length == 0) { }
@@ -46,7 +46,7 @@ public sealed class CompilerNativeEnvironment
 	public void RequireImportedType(System.Type type)
 	{
 		if (type.ContainsGenericParameters || type.IsGenericType ||
-			(!IsValueType(type) && !IsLanguageWrapper(type) && !_types.Contains(type)))
+			(!IsInputValueType(type) && !IsLanguageWrapper(type) && !_types.Contains(type)))
 			throw new InvalidOperationException("Native type is not part of this environment.");
 	}
 
@@ -54,6 +54,10 @@ public sealed class CompilerNativeEnvironment
 	private static bool IsLanguageWrapper(System.Type? type) => type == typeof(Ontology.Simulation.StringWrapper) ||
 		type == typeof(Ontology.Simulation.IntWrapper) || type == typeof(Ontology.Simulation.BoolWrapper) ||
 		type == typeof(Ontology.Simulation.DoubleWrapper);
+
+	// JSON object arguments are data passed into a composed facade, not a returned native handle.
+	// No constructor, property or method of JsonObject is added to the member surface by this admission.
+	private static bool IsInputValueType(System.Type type) => IsValueType(type) || type == typeof(BasicUtilities.JsonObject);
 
 	private static bool IsValueType(System.Type type) => type == typeof(void) || type == typeof(string) ||
 		type == typeof(bool) || type == typeof(byte) || type == typeof(char) || type == typeof(short) ||
