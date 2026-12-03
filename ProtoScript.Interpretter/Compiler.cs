@@ -322,8 +322,16 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 			if (SourceEnvironment != null && !SourceEnvironment.IsEnvironmentSource(strFilePath))
 			{
 				string source = System.IO.File.ReadAllText(SourceEnvironment.Parse(strFilePath).Info.FullName);
-				if (!ValidatePrivateFileWithoutPublication(strFilePath, source, out var errors))
-					throw new InvalidOperationException("Private module validation failed: " + string.Join("; ", errors.Select(error => error.Diagnostic?.Message)));
+				try
+				{
+					if (!ValidatePrivateFileWithoutPublication(strFilePath, source, out var errors))
+						throw new PrivateModuleAdmissionException(strFilePath, string.Join("; ", errors.Select(error => error.Diagnostic?.Message)));
+				}
+				catch (ProtoScriptCompilerException error) when (error.InnerException == null)
+				{
+					// Only deterministic candidate errors are safe: no live declarations were published.
+					throw new PrivateModuleAdmissionException(strFilePath, error.Explanation ?? error.Message, error);
+				}
 			}
 			using var moduleTiming = TimingProfile?.Measure("LazyModule", "CompileAndAppendModule", strFilePath);
 			File moduleFile = SourceEnvironment?.Parse(strFilePath) ?? ProtoScript.Parsers.Files.Parse(strFilePath);
@@ -553,7 +561,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				};
 
 				string explanation = $"Compilation failed during {currentStage}: {err.GetType().Name}: {err.Message}";
-				ProtoScriptCompilerException wrapped = new ProtoScriptCompilerException(info, explanation);
+				// Preserve unexpected causes so candidate admission cannot disguise an internal or ownership fault.
+				ProtoScriptCompilerException wrapped = new ProtoScriptCompilerException(explanation, err) { Info = info, Explanation = explanation };
 				wrapped.File = currentFile?.Info?.FullName ?? string.Empty;
 				wrapped.m_strProtoScript = currentFile?.RawCode ?? string.Empty;
 				throw wrapped;
@@ -582,8 +591,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 				if (!candidates.TryAdd(candidate.Info.FullName, candidate))
 					throw new ArgumentException("Duplicate candidate source path.");
 			}
-			// Candidate validation includes the submitted file and every include, including lazy
-			// modules. Seed the path set with the overlay so cycles never reread its old disk text.
+			// Validate submitted files and their eager dependencies, not unrelated optional lazy siblings.
+			// Explicit candidates are always visited, including candidates reached through a lazy include.
 			var closure = new List<File>();
 			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			void Visit(File file)
@@ -596,7 +605,8 @@ import Ontology.Simulation Ontology.Simulation.BoolWrapper Boolean;
 						? SourceEnvironment.EnumerateIncludes(file.Info.FullName, include.FileName, include.Recursive)
 						: new[] { SourceEnvironment.ResolveInclude(file.Info.FullName, include.FileName) };
 					foreach (string target in targets)
-						if (!seen.Contains(target)) Visit(candidates.TryGetValue(target, out File? overlay) ? overlay : SourceEnvironment.Parse(target));
+						if ((!include.Lazy || candidates.ContainsKey(target)) && !seen.Contains(target))
+							Visit(candidates.TryGetValue(target, out File? overlay) ? overlay : SourceEnvironment.Parse(target));
 				}
 			}
 			foreach (File candidate in candidates.Values) Visit(candidate);

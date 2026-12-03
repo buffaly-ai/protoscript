@@ -268,9 +268,9 @@ timingResolve?.Dispose();
 						.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
 						.FirstOrDefault()?.Trim() ?? string.Empty;
 					string detail = string.IsNullOrWhiteSpace(stackFrame) ? ex.Message : ex.Message + " @ " + stackFrame;
-					throw new ProtoScriptCompilerException(
-						info,
-						$"Failed to define prototype '{protoDef.PrototypeName?.TypeName ?? "(unknown)"}': {ex.GetType().Name}: {detail}");
+					string explanation = $"Failed to define prototype '{protoDef.PrototypeName?.TypeName ?? "(unknown)"}': {ex.GetType().Name}: {detail}";
+					// Retain the cause: native/ownership/internal faults are not language admission rejections.
+					throw new ProtoScriptCompilerException(explanation, ex) { Info = info, Explanation = explanation };
 				}
 			}
 

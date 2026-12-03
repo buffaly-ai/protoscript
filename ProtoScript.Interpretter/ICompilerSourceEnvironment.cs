@@ -1,5 +1,18 @@
 namespace ProtoScript.Interpretter;
 
+/// <summary>A private module rejected by isolated compiler validation before live publication.</summary>
+public sealed class PrivateModuleAdmissionException : InvalidOperationException
+{
+	public string ModulePath { get; }
+
+	// This receipt is emitted only by the compiler's pre-publication admission boundary.
+	internal PrivateModuleAdmissionException(string modulePath, string diagnostic, Exception? inner = null)
+		: base("Private module is unavailable in this environment: " + modulePath + ". " + diagnostic, inner)
+	{
+		ModulePath = modulePath;
+	}
+}
+
 /// <summary>A failed live source activation ends the current User invocation.</summary>
 public sealed class EnvironmentQuarantinedException : InvalidOperationException
 {
